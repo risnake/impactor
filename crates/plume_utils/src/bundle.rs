@@ -48,6 +48,26 @@ impl Bundle {
         collect_embeded_bundles_from_dir(&self.bundle_dir)
     }
 
+    /// Watch apps embedded under `Watch/` in this app bundle.
+    pub fn watch_apps(&self) -> Vec<Bundle> {
+        let Ok(entries) = fs::read_dir(self.bundle_dir.join("Watch")) else {
+            return Vec::new();
+        };
+        let mut apps: Vec<Bundle> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir() && p.extension().is_some_and(|ext| ext == "app"))
+            .filter_map(|p| Bundle::new(p).ok())
+            .collect();
+        apps.sort_by(|a, b| a.bundle_dir.cmp(&b.bundle_dir));
+        apps
+    }
+
+    /// Whether `nested` lives inside this bundle's `Watch/` directory, i.e. it
+    /// belongs to the watchOS side and needs watchOS App IDs and profiles.
+    pub fn is_watch_bundle(&self, nested: &Bundle) -> bool {
+        nested.bundle_dir.starts_with(self.bundle_dir.join("Watch"))
+    }
+
     pub fn collect_bundles_sorted(&self) -> Result<Vec<Bundle>, Error> {
         let mut bundles = self.collect_nested_bundles()?;
         bundles.push(self.clone());
@@ -220,7 +240,11 @@ fn collect_embeded_bundles_from_dir(dir: &PathBuf) -> Result<Vec<Bundle>, Error>
                 if let Ok(bundle) = Bundle::new(&path) {
                     bundles.push(bundle.clone());
 
-                    if bundle.bundle_type != BundleType::App {
+                    // Nested apps are normally opaque, but Watch apps carry their own
+                    // extensions (WatchKit, widgets) that must be signed too.
+                    let is_watch_app = bundle.bundle_type == BundleType::App
+                        && dir.file_name().is_some_and(|n| n == "Watch");
+                    if bundle.bundle_type != BundleType::App || is_watch_app {
                         if let Ok(embedded) = bundle.collect_nested_bundles() {
                             bundles.extend(embedded);
                         }
@@ -289,5 +313,65 @@ impl BundleType {
     /// Returns true if this bundle type should be code signed
     pub fn should_be_signed(&self) -> bool {
         !matches!(self, BundleType::Unknown)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_bundle(dir: &std::path::Path, id: &str) {
+        fs::create_dir_all(dir).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleIdentifier".into(), Value::String(id.into()));
+        Value::Dictionary(info)
+            .to_file_xml(dir.join("Info.plist"))
+            .unwrap();
+    }
+
+    #[test]
+    fn detects_watch_apps_and_their_nested_bundles() {
+        let root = std::env::temp_dir().join(format!("plume-watch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let app = root.join("Host.app");
+        write_bundle(&app, "com.example.host");
+        write_bundle(&app.join("PlugIns/Share.appex"), "com.example.host.share");
+        write_bundle(&app.join("Watch/Watch.app"), "com.example.host.watchkitapp");
+        write_bundle(
+            &app.join("Watch/Watch.app/PlugIns/Ext.appex"),
+            "com.example.host.watchkitapp.ext",
+        );
+
+        let host = Bundle::new(&app).unwrap();
+        let watch_apps = host.watch_apps();
+        assert_eq!(watch_apps.len(), 1);
+        assert!(watch_apps[0].bundle_dir().ends_with("Watch/Watch.app"));
+
+        let watch_side: Vec<_> = host
+            .collect_nested_bundles()
+            .unwrap()
+            .into_iter()
+            .filter(|b| host.is_watch_bundle(b))
+            .map(|b| b.get_bundle_identifier().unwrap())
+            .collect();
+        assert_eq!(watch_side.len(), 2);
+        assert!(watch_side.iter().all(|id| id.contains("watchkitapp")));
+        assert!(!host.is_watch_bundle(&host));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn app_without_watch_dir_has_no_watch_apps() {
+        let root = std::env::temp_dir().join(format!("plume-nowatch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        write_bundle(&root.join("Host.app"), "com.example.host");
+        assert!(
+            Bundle::new(root.join("Host.app"))
+                .unwrap()
+                .watch_apps()
+                .is_empty()
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 }

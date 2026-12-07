@@ -1,6 +1,7 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use idevice::companion_proxy::CompanionProxy;
 use idevice::core_device_proxy::CoreDeviceProxy;
 use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
@@ -12,6 +13,8 @@ use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice};
 use idevice::utils::installation;
 use idevice::{IdeviceService, RemoteXpcClient};
 use plume_core::MobileProvision;
+use plume_core::developer::DeveloperSession;
+use plume_core::developer::qh::DevicePlatform;
 
 use crate::Error;
 use crate::options::SignerAppReal;
@@ -22,6 +25,7 @@ use plist::Value;
 
 pub const CONNECTION_LABEL: &str = "plume_info";
 pub const INSTALLATION_LABEL: &str = "plume_install";
+pub const COMPANION_LABEL: &str = "plume_companion";
 pub const HOUSE_ARREST_LABEL: &str = "plume_house_arrest";
 
 macro_rules! get_dict_string {
@@ -33,6 +37,13 @@ macro_rules! get_dict_string {
             .map(|s| s.to_string())
             .unwrap_or_else(|| "".to_string())
     };
+}
+
+/// An Apple Watch paired to an iPhone, as reported by the phone's companion proxy.
+#[derive(Debug, Clone)]
+pub struct PairedWatch {
+    pub name: String,
+    pub udid: String,
 }
 
 #[derive(Debug, Clone)]
@@ -322,6 +333,72 @@ impl Device {
 
             Ok(pairing_file)
         }
+    }
+
+    /// Watches paired to this iPhone. Empty when none are paired.
+    pub async fn paired_watches(&self) -> Result<Vec<PairedWatch>, Error> {
+        let Some(usbmuxd_device) = self.usbmuxd_device.clone() else {
+            return Ok(Vec::new());
+        };
+        let provider = usbmuxd_device.to_provider(
+            UsbmuxdAddr::from_env_var().unwrap_or_default(),
+            COMPANION_LABEL,
+        );
+
+        let mut proxy = CompanionProxy::connect(&provider).await?;
+        let mut watches = Vec::new();
+        for udid in proxy.get_device_registry().await? {
+            let name = proxy
+                .get_value(&udid, "DeviceName")
+                .await
+                .ok()
+                .and_then(|v| v.as_string().map(str::to_string))
+                .unwrap_or_else(|| "Apple Watch".to_string());
+            watches.push(PairedWatch { name, udid });
+        }
+
+        Ok(watches)
+    }
+
+    /// Registers this device with the team, plus any paired Watches so Watch
+    /// app profiles include them. Watch registration is best-effort: a phone
+    /// without a Watch, or a companion proxy failure, never blocks signing.
+    pub async fn ensure_registered(
+        &self,
+        session: &DeveloperSession,
+        team_id: &String,
+    ) -> Result<(), Error> {
+        session
+            .qh_ensure_device(team_id, &self.name, &self.udid, DevicePlatform::Ios)
+            .await?;
+
+        if self.is_mac {
+            return Ok(());
+        }
+
+        let watches = match self.paired_watches().await {
+            Ok(watches) => watches,
+            Err(e) => {
+                log::warn!("Could not list paired Apple Watches: {e}");
+                return Ok(());
+            }
+        };
+
+        for watch in watches {
+            log::info!(
+                "Registering paired Apple Watch: {} ({})",
+                watch.name,
+                watch.udid
+            );
+            if let Err(e) = session
+                .qh_ensure_device(team_id, &watch.name, &watch.udid, DevicePlatform::Watchos)
+                .await
+            {
+                log::warn!("Failed to register Apple Watch {}: {e}", watch.udid);
+            }
+        }
+
+        Ok(())
     }
 
     pub async fn install_app<F, Fut>(

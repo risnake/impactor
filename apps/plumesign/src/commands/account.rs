@@ -5,7 +5,11 @@ use anyhow::{Ok, Result};
 use clap::{Args, Subcommand};
 use dialoguer::Select;
 
-use plume_core::{AnisetteConfiguration, auth::Account, developer::DeveloperSession};
+use plume_core::{
+    AnisetteConfiguration,
+    auth::Account,
+    developer::{DeveloperSession, qh::DevicePlatform},
+};
 use plume_store::AccountStore;
 
 use crate::get_data_path;
@@ -64,9 +68,9 @@ pub struct DevicesArgs {
     /// Team ID to list devices for
     #[arg(short = 't', long = "team", value_name = "TEAM_ID")]
     pub team_id: Option<String>,
-    /// Filter by device platform (ios, tvos, watchos)
-    #[arg(long = "platform", value_name = "PLATFORM")]
-    pub platform: Option<String>,
+    /// Device platform (ios, watchos)
+    #[arg(long = "platform", value_name = "PLATFORM", value_parser = parse_platform, default_value = "ios")]
+    pub platform: DevicePlatform,
 }
 
 #[derive(Debug, Args)]
@@ -80,6 +84,19 @@ pub struct RegisterDeviceArgs {
     /// Device name
     #[arg(short = 'n', long = "name", value_name = "NAME", required = true)]
     pub name: String,
+    /// Device platform (ios, watchos)
+    #[arg(long = "platform", value_name = "PLATFORM", value_parser = parse_platform, default_value = "ios")]
+    pub platform: DevicePlatform,
+}
+
+fn parse_platform(s: &str) -> std::result::Result<DevicePlatform, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "ios" => std::result::Result::Ok(DevicePlatform::Ios),
+        "watchos" => std::result::Result::Ok(DevicePlatform::Watchos),
+        other => Err(format!(
+            "unsupported platform '{other}' (expected ios or watchos)"
+        )),
+    }
 }
 
 #[derive(Debug, Args)]
@@ -267,7 +284,10 @@ async fn devices(args: DevicesArgs) -> Result<()> {
         args.team_id.unwrap()
     };
 
-    let p = session.qh_list_devices(&team_id).await?.devices;
+    let p = session
+        .qh_list_devices(&team_id, args.platform)
+        .await?
+        .devices;
 
     log::info!("{:#?}", p);
 
@@ -284,7 +304,7 @@ async fn register_device(args: RegisterDeviceArgs) -> Result<()> {
     };
 
     let p = session
-        .qh_add_device(&team_id, &args.name, &args.udid)
+        .qh_add_device(&team_id, &args.name, &args.udid, args.platform)
         .await?
         .device;
 

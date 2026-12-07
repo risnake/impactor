@@ -7,8 +7,30 @@ pub mod profile;
 pub mod teams;
 
 use crate::developer::DeveloperSession;
-use plist::Integer;
+use plist::{Dictionary, Integer, Value};
 use serde::Deserialize;
+
+/// Target platform for developer-portal requests.
+///
+/// watchOS requests share the `ios/` endpoints but carry `DTDK_Platform=watchos`,
+/// which scopes devices, App IDs and profiles to the Watch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DevicePlatform {
+    #[default]
+    Ios,
+    Watchos,
+}
+
+impl DevicePlatform {
+    pub(crate) fn apply(self, body: &mut Dictionary) {
+        if self == DevicePlatform::Watchos {
+            body.insert(
+                "DTDK_Platform".to_string(),
+                Value::String("watchos".to_string()),
+            );
+        }
+    }
+}
 
 #[allow(dead_code)]
 #[derive(Deserialize, Debug)]
@@ -42,5 +64,27 @@ impl QHResponseMeta {
             http_code: self.http_code.and_then(|c| c.as_signed().map(|v| v as u16)),
             message,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watchos_sets_platform_marker() {
+        let mut body = Dictionary::new();
+        DevicePlatform::Watchos.apply(&mut body);
+        assert_eq!(
+            body.get("DTDK_Platform").and_then(Value::as_string),
+            Some("watchos")
+        );
+    }
+
+    #[test]
+    fn ios_leaves_body_untouched() {
+        let mut body = Dictionary::new();
+        DevicePlatform::Ios.apply(&mut body);
+        assert!(body.is_empty());
     }
 }

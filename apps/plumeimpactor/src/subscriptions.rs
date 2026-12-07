@@ -349,8 +349,7 @@ pub(crate) async fn run_installation(
             send("Ensuring device is registered...".to_string(), 30);
 
             if let Some(dev) = &device {
-                session
-                    .qh_ensure_device(team_id, &dev.name, &dev.udid)
+                dev.ensure_registered(&session, team_id)
                     .await
                     .map_err(|e| e.to_string())?;
             }

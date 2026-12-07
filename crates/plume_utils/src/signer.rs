@@ -1,6 +1,7 @@
 // TODO: move to plist macro
 use futures::future::try_join_all;
 use plist::Value;
+use plume_core::developer::qh::DevicePlatform;
 use std::sync::Arc;
 use tokio::fs;
 
@@ -262,6 +263,13 @@ impl Signer {
                 return None;
             }
 
+            let platform = if bundle.is_watch_bundle(&sub_bundle) {
+                DevicePlatform::Watchos
+            } else {
+                DevicePlatform::Ios
+            };
+            let is_watch = platform == DevicePlatform::Watchos;
+
             Some(async move {
                 let bundle_executable_name = sub_bundle
                     .get_executable()
@@ -276,17 +284,27 @@ impl Signer {
 
                 let name = sub_bundle.get_bundle_name().unwrap_or_else(|| id.clone());
 
-                session.qh_ensure_app_id(&team_id, &name, &id).await?;
+                session
+                    .qh_ensure_app_id(&team_id, &name, &id, platform)
+                    .await?;
 
                 let app_id_id = session
-                    .qh_get_app_id(&team_id, &id)
+                    .qh_get_app_id(&team_id, &id, platform)
                     .await?
                     .ok_or_else(|| Error::Other("Failed to get ensured app ID.".into()))?;
 
                 if let Some(e) = macho.entitlements().as_ref() {
-                    session
+                    // The v1 capabilities API is iOS-scoped; Watch App IDs may reject
+                    // it. Watch apps without extra capabilities must still install.
+                    let result = session
                         .v1_request_capabilities_for_entitlements(&team_id, &id, e)
-                        .await?;
+                        .await;
+                    match result {
+                        Err(err) if is_watch => {
+                            log::warn!("Watch App ID {id} rejected capabilities: {err}")
+                        }
+                        other => other?,
+                    }
                 }
 
                 if let Some(app_groups) = macho.app_groups_for_entitlements() {
@@ -331,13 +349,26 @@ impl Signer {
                         }
                     }
 
-                    session
-                        .qh_assign_app_group(&team_id, &app_id_id.app_id_id, &app_group_ids)
-                        .await?;
+                    let result = session
+                        .qh_assign_app_group(
+                            &team_id,
+                            &app_id_id.app_id_id,
+                            &app_group_ids,
+                            platform,
+                        )
+                        .await;
+                    match result {
+                        Err(err) if is_watch => log::warn!(
+                            "Watch App ID {id} did not accept app groups; its profile will not grant them: {err}"
+                        ),
+                        other => {
+                            other?;
+                        }
+                    }
                 }
 
                 let profiles = session
-                    .qh_get_profile(&team_id, &app_id_id.app_id_id)
+                    .qh_get_profile(&team_id, &app_id_id.app_id_id, platform)
                     .await?;
                 let profile_data = profiles.provisioning_profile.encoded_profile;
 

@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 use crate::Error;
 
-use super::{DeveloperSession, QHResponseMeta};
+use super::{DeveloperSession, DevicePlatform, QHResponseMeta};
 use crate::developer::strip_invalid_chars;
 use crate::developer_endpoint;
 
@@ -73,6 +73,7 @@ impl DeveloperSession {
         team_id: &String,
         app_id_id: &String,
         app_group_ids: &Vec<String>,
+        platform: DevicePlatform,
     ) -> Result<QHResponseMeta, Error> {
         let endpoint = developer_endpoint!("/QH65B2/ios/assignApplicationGroupToAppId.action");
 
@@ -88,6 +89,8 @@ impl DeveloperSession {
                     .collect(),
             ),
         );
+
+        platform.apply(&mut body);
 
         let response = self.qh_send_request(&endpoint, Some(body)).await?;
         let response_data: QHResponseMeta = plist::from_value(&Value::Dictionary(response))?;

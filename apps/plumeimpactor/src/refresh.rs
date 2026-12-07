@@ -262,8 +262,8 @@ impl RefreshDaemon {
         team_id: &str,
     ) -> Result<(), String> {
         let team_id_string = team_id.to_string();
-        session
-            .qh_ensure_device(&team_id_string, &device.name, &device.udid)
+        device
+            .ensure_registered(session, &team_id_string)
             .await
             .map_err(|e| format!("Failed to ensure device: {}", e))?;
 

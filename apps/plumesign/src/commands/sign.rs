@@ -154,9 +154,7 @@ pub async fn execute(args: SignArgs) -> Result<()> {
 
         if let Some(ref dev) = device {
             log::info!("Registering device: {} ({})", dev.name, dev.udid);
-            session
-                .qh_ensure_device(&team_id, &dev.name, &dev.udid)
-                .await?;
+            dev.ensure_registered(&session, &team_id).await?;
         }
 
         signer
