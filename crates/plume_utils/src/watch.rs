@@ -3,8 +3,10 @@
 //! The iPhone's `companion_proxy` forwards Watch services to a local port on the
 //! phone. We pair with the Watch's lockdown through that port, start
 //! `com.apple.streaming_zip_conduit` on the Watch, and stream the app as an
-//! uncompressed zip. Protocol ported from WatchBridge (MIT, AdminZachary and
-//! contributors), `vendor/isideload/isideload/src/sideload/watch_install.rs`.
+//! uncompressed zip. The same session reads and reveals Developer Mode via
+//! `com.apple.amfi.lockdown`. Protocol ported from WatchBridge (MIT,
+//! AdminZachary and contributors): `vendor/isideload/.../watch_install.rs` and
+//! `src-tauri/src/watch_setup.rs`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,6 +23,7 @@ use crate::{Bundle, Error};
 const LOCKDOWN_PORT: u16 = 62078;
 const LOCKDOWN_SERVICE: &str = "com.apple.mobile.lockdownd";
 const ZIP_SERVICE: &str = "com.apple.streaming_zip_conduit";
+const AMFI_SERVICE: &str = "com.apple.amfi.lockdown";
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Pairing may wait on a trust prompt on the Watch.
@@ -57,6 +60,131 @@ pub struct WatchProgress {
     pub stage: WatchInstallStage,
     /// Percent within `stage`.
     pub percent: u8,
+}
+
+/// The paired Watch as seen through an authenticated lockdown session.
+#[derive(Debug, Clone)]
+pub struct WatchStatus {
+    pub name: String,
+    pub udid: String,
+    pub developer_mode: bool,
+    /// The Developer Mode toggle was just revealed in the Watch's settings.
+    pub switch_revealed: bool,
+}
+
+/// Reads the paired Watch's Developer Mode state and, if `reveal` is set and it
+/// is off, asks watchOS to show the toggle (AMFI action 0). Never enables it:
+/// turning it on, restarting and confirming are always done on the Watch.
+pub(crate) async fn watch_status(
+    provider: &impl IdeviceProvider,
+    host_name: &str,
+    pairing_dir: Option<&Path>,
+    reveal: bool,
+) -> Result<WatchStatus, Error> {
+    for attempt in 1..=SESSION_ATTEMPTS {
+        let result = with_forward(
+            provider,
+            LOCKDOWN_PORT,
+            LOCKDOWN_SERVICE,
+            None,
+            async |conn| {
+                let (mut lockdown, pairing) =
+                    open_watch_session(provider, conn, host_name, pairing_dir).await?;
+
+                if let Ok(class) = step(lockdown.get_value(Some("DeviceClass"), None)).await
+                    && let Some(class) = class.as_string()
+                    && class != "Watch"
+                {
+                    return Err(Error::Other(format!(
+                        "Forwarded device is a {class}, not an Apple Watch"
+                    )));
+                }
+                let udid = step(lockdown.get_value(Some("UniqueDeviceID"), None))
+                    .await?
+                    .as_string()
+                    .unwrap_or_default()
+                    .to_string();
+                let name = step(lockdown.get_value(Some("DeviceName"), None))
+                    .await
+                    .ok()
+                    .and_then(|v| v.as_string().map(str::to_string))
+                    .unwrap_or_else(|| "Apple Watch".to_string());
+
+                let developer_mode = step(lockdown.get_value(
+                    Some("DeveloperModeStatus"),
+                    Some("com.apple.security.mac.amfi"),
+                ))
+                .await?
+                .as_boolean()
+                .ok_or_else(|| Error::Other("Watch did not report Developer Mode state".into()))?;
+
+                let mut switch_revealed = false;
+                if reveal && !developer_mode {
+                    reveal_developer_mode(provider, &mut lockdown, &pairing).await?;
+                    switch_revealed = true;
+                }
+
+                Ok(WatchStatus {
+                    name,
+                    udid,
+                    developer_mode,
+                    switch_revealed,
+                })
+            },
+        )
+        .await;
+
+        match result {
+            Err(e) if attempt < SESSION_ATTEMPTS && is_transient(&e) => {
+                log::warn!(
+                    "Apple Watch session failed (attempt {attempt}/{SESSION_ATTEMPTS}): {e}"
+                );
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            other => return other,
+        }
+    }
+    unreachable!("bounded session retry loop returns")
+}
+
+async fn reveal_developer_mode(
+    provider: &impl IdeviceProvider,
+    lockdown: &mut LockdownClient,
+    pairing: &PairingFile,
+) -> Result<(), Error> {
+    let (remote_port, ssl) = step(lockdown.start_service(AMFI_SERVICE)).await?;
+    with_forward(
+        provider,
+        remote_port,
+        AMFI_SERVICE,
+        None,
+        async |mut conn| {
+            if ssl {
+                step(conn.start_session(pairing, false)).await?;
+            }
+            send_prefixed_plist(&mut conn, reveal_request()).await?;
+            let response = tokio::time::timeout(STEP_TIMEOUT, read_prefixed_plist(&mut conn))
+                .await
+                .map_err(|_| Error::WatchTimeout)??;
+            if response.get("success").and_then(Value::as_boolean) == Some(true) {
+                log::info!("Revealed Developer Mode toggle on the Apple Watch");
+                Ok(())
+            } else {
+                Err(Error::Other(format!(
+                    "Apple Watch did not reveal the Developer Mode toggle: {response:?}"
+                )))
+            }
+        },
+    )
+    .await
+}
+
+/// AMFI action 0 only reveals the setting. Actions 1/2 (enable, reboot/accept)
+/// are deliberately never sent.
+fn reveal_request() -> Dictionary {
+    let mut request = Dictionary::new();
+    request.insert("action".into(), 0.into());
+    request
 }
 
 /// Installs every Watch app embedded in `app_bundle` (already signed).
@@ -126,6 +254,17 @@ async fn install_session(
         async |conn| {
             let (mut lockdown, pairing) =
                 open_watch_session(provider, conn, host_name, pairing_dir).await?;
+
+            // A missing or malformed value is not proof it is off; let watchOS decide.
+            if let Ok(mode) = step(lockdown.get_value(
+                Some("DeveloperModeStatus"),
+                Some("com.apple.security.mac.amfi"),
+            ))
+            .await
+                && mode.as_boolean() == Some(false)
+            {
+                return Err(Error::WatchDeveloperModeOff);
+            }
 
             for (index, app) in watch_apps.iter().enumerate().skip(*completed) {
                 progress(on_progress, index, WatchInstallStage::Connecting, 0);
@@ -597,6 +736,13 @@ fn is_coordinator_conflict(error: &Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amfi_request_only_reveals() {
+        let request = reveal_request();
+        assert_eq!(request.len(), 1);
+        assert_eq!(request["action"].as_signed_integer(), Some(0));
+    }
 
     #[test]
     fn crc32_matches_reference() {

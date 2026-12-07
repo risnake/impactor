@@ -47,6 +47,9 @@ pub enum Message {
     PairResult(Result<(), String>),
     InstallPairingResult(String, Result<(), String>),
     ToggleRPPairing(bool),
+    /// `true` also reveals the Developer Mode toggle on the Watch.
+    Watch(bool),
+    WatchResult(Result<Option<plume_utils::WatchStatus>, String>),
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +60,8 @@ pub struct UtilitiesScreen {
     app_statuses: HashMap<String, StatusMessage>,
     loading: bool,
     trust_loading: bool,
+    watch_loading: bool,
+    watch_message: Option<StatusMessage>,
     pub rppairing_enabled: bool,
 }
 
@@ -69,6 +74,8 @@ impl UtilitiesScreen {
             app_statuses: HashMap::new(),
             loading: false,
             trust_loading: false,
+            watch_loading: false,
+            watch_message: None,
             rppairing_enabled: false,
         };
 
@@ -238,6 +245,54 @@ impl UtilitiesScreen {
                 self.app_statuses.insert(app_key, status);
                 Task::none()
             }
+            Message::Watch(reveal) => {
+                let Some(device) = self.device.clone() else {
+                    return Task::none();
+                };
+                self.watch_loading = true;
+                self.watch_message = Some(StatusMessage::success(t!("utilities_watch_working")));
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+
+                std::thread::spawn(move || {
+                    let rt = tokio::runtime::Runtime::new().unwrap();
+                    let result = rt.block_on(async move {
+                        device
+                            .watch_status(Some(&get_data_path().join("watch_pairings")), reveal)
+                            .await
+                            .map_err(|e| e.to_string())
+                    });
+                    let _ = tx.send(result);
+                });
+
+                Task::perform(
+                    async move {
+                        std::thread::spawn(move || {
+                            rx.recv()
+                                .unwrap_or_else(|_| Err("Failed to receive result".to_string()))
+                        })
+                        .join()
+                        .unwrap()
+                    },
+                    Message::WatchResult,
+                )
+            }
+            Message::WatchResult(result) => {
+                self.watch_loading = false;
+                self.watch_message = Some(match result {
+                    Ok(None) => StatusMessage::error(t!("utilities_watch_none")),
+                    Ok(Some(w)) if w.developer_mode => {
+                        StatusMessage::success(t!("utilities_watch_dev_on", name = w.name))
+                    }
+                    Ok(Some(w)) if w.switch_revealed => {
+                        StatusMessage::success(t!("utilities_watch_revealed", name = w.name))
+                    }
+                    Ok(Some(w)) => {
+                        StatusMessage::error(t!("utilities_watch_dev_off", name = w.name))
+                    }
+                    Err(e) => StatusMessage::error(e),
+                });
+                Task::none()
+            }
             Message::ToggleRPPairing(enabled) => {
                 self.rppairing_enabled = enabled;
                 Task::perform(async move { Message::RefreshApps(enabled) }, |msg| msg)
@@ -300,6 +355,25 @@ impl UtilitiesScreen {
                 ]
                 .spacing(appearance::THEME_PADDING),
             );
+        }
+
+        if self.device.as_ref().is_some_and(|d| !d.is_mac) {
+            let watch_action = |label, reveal| {
+                button(text(label).align_x(Center))
+                    .on_press_maybe((!self.watch_loading).then_some(Message::Watch(reveal)))
+                    .style(appearance::s_button)
+                    .width(iced::Length::Fill)
+            };
+            content = content.push(
+                row![
+                    watch_action(t!("utilities_watch_check"), false),
+                    watch_action(t!("utilities_watch_reveal"), true),
+                ]
+                .spacing(appearance::THEME_PADDING),
+            );
+            if let Some(ref status) = self.watch_message {
+                content = content.push(text(&status.text).size(14).color(status.color()));
+            }
         }
 
         let toggle = toggler(self.rppairing_enabled)

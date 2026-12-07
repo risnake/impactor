@@ -23,7 +23,7 @@ pub use options::{
 pub use package::Package; // Package helper
 pub use signer::Signer; // Signer
 pub use tweak::Tweak; // Tweak helper
-pub use watch::{WatchInstallStage, WatchProgress}; // Apple Watch install progress
+pub use watch::{WatchInstallStage, WatchProgress, WatchStatus}; // Apple Watch install progress
 
 use thiserror::Error as ThisError;
 #[derive(Debug, ThisError)]
@@ -70,6 +70,10 @@ pub enum Error {
         "Apple Watch install result is unconfirmed ({0}). Check the Watch before retrying; the app was not resent."
     )]
     WatchTransferUnconfirmed(String),
+    #[error(
+        "Developer Mode is off on the Apple Watch. Use Utilities > Show Watch Developer Mode, enable it on the Watch, then try again."
+    )]
+    WatchDeveloperModeOff,
     #[error("Apple Watch install failed: {0}")]
     WatchInstallFailed(String),
     #[error("Image error: {0}")]

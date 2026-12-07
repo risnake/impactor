@@ -408,6 +408,32 @@ impl Device {
         .await
     }
 
+    /// Pairs with the Watch (trust prompt on first use) and reads its Developer
+    /// Mode state. With `reveal`, also asks watchOS to show the Developer Mode
+    /// toggle when it is off; the user enables it on the Watch. `None` when no
+    /// Watch is paired.
+    pub async fn watch_status(
+        &self,
+        pairing_dir: Option<&Path>,
+        reveal: bool,
+    ) -> Result<Option<crate::WatchStatus>, Error> {
+        let Some(usbmuxd_device) = self.usbmuxd_device.clone() else {
+            return Err(Error::Other("Device is not connected via USB".to_string()));
+        };
+        match self.paired_watches().await?.len() {
+            0 => return Ok(None),
+            1 => {}
+            n => log::warn!("{n} Apple Watches paired; using the active one"),
+        }
+        let provider = usbmuxd_device.to_provider(
+            UsbmuxdAddr::from_env_var().unwrap_or_default(),
+            COMPANION_LABEL,
+        );
+        crate::watch::watch_status(&provider, "Impactor", pairing_dir, reveal)
+            .await
+            .map(Some)
+    }
+
     /// Registers this device with the team, plus any paired Watches so Watch
     /// app profiles include them. Watch registration is best-effort: a phone
     /// without a Watch, or a companion proxy failure, never blocks signing.
