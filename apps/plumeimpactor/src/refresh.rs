@@ -223,7 +223,12 @@ impl RefreshDaemon {
         // - If the identity is new, we need to reinstall
         // - If the app is not installed, we need to reinstall
         // - If the app is installed and identity is not new, we can just update profiles
-        let needs_reinstall = device.is_mac || identity_is_new || !is_installed;
+        // - Watch apps need reinstalling: a profile-only update installs profiles on
+        //   the iPhone, which never reach the Watch, so its app would still expire
+        let has_watch_app = !device.is_mac
+            && Bundle::new(app.path.clone()).is_ok_and(|b| !b.watch_apps().is_empty())
+            && device.paired_watches().await.is_ok_and(|w| !w.is_empty());
+        let needs_reinstall = device.is_mac || identity_is_new || !is_installed || has_watch_app;
 
         if needs_reinstall {
             self.resign_and_reinstall(app, device, &session, team_id)
