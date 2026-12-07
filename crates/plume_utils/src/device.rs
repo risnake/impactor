@@ -360,6 +360,54 @@ impl Device {
         Ok(watches)
     }
 
+    /// Installs the Watch apps embedded in an already-signed, already-installed
+    /// iPhone app onto the paired Watch. No-op when the app has no Watch app.
+    ///
+    /// `pairing_dir` caches the Watch pairing so later installs and refreshes
+    /// skip the Watch trust prompt.
+    pub async fn install_watch_apps(
+        &self,
+        app_path: &Path,
+        pairing_dir: Option<&Path>,
+        mut on_progress: impl FnMut(crate::WatchProgress) + Send,
+    ) -> Result<(), Error> {
+        let watch_apps = crate::Bundle::new(app_path)?.watch_apps();
+        if watch_apps.is_empty() {
+            return Ok(());
+        }
+        let Some(usbmuxd_device) = self.usbmuxd_device.clone() else {
+            return Err(Error::Other("Device is not connected via USB".to_string()));
+        };
+
+        // Many IPAs embed a Watch app; without a paired Watch there is nothing to do.
+        match self.paired_watches().await {
+            Ok(watches) if watches.is_empty() => {
+                log::info!("App contains a Watch app but no Apple Watch is paired; skipping");
+                return Ok(());
+            }
+            Ok(_) => {}
+            Err(e) => {
+                log::warn!("Could not list paired Apple Watches, skipping Watch install: {e}");
+                return Ok(());
+            }
+        }
+
+        let provider = usbmuxd_device.to_provider(
+            UsbmuxdAddr::from_env_var().unwrap_or_default(),
+            COMPANION_LABEL,
+        );
+
+        log::info!("Installing {} Apple Watch app(s)", watch_apps.len());
+        crate::watch::install_watch_apps(
+            &provider,
+            &watch_apps,
+            "Impactor",
+            pairing_dir,
+            &mut on_progress,
+        )
+        .await
+    }
+
     /// Registers this device with the team, plus any paired Watches so Watch
     /// app profiles include them. Watch registration is best-effort: a phone
     /// without a Watch, or a companion proxy failure, never blocks signing.

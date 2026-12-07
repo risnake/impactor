@@ -182,6 +182,19 @@ pub async fn execute(args: SignArgs) -> Result<()> {
                 .await?;
             }
 
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            let install_watch = !args.mac;
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            let install_watch = true;
+            if install_watch {
+                dev.install_watch_apps(
+                    bundle.bundle_dir(),
+                    Some(&crate::get_data_path().join("watch_pairings")),
+                    |p| log::info!("Apple Watch {:?}: {}%", p.stage, p.percent),
+                )
+                .await?;
+            }
+
             log::info!("Installation complete!");
         }
     } else {
@@ -193,6 +206,13 @@ pub async fn execute(args: SignArgs) -> Result<()> {
             dev.install_app(bundle.bundle_dir(), |progress| async move {
                 log::info!("Installation progress: {}%", progress);
             })
+            .await?;
+
+            dev.install_watch_apps(
+                bundle.bundle_dir(),
+                Some(&crate::get_data_path().join("watch_pairings")),
+                |p| log::info!("Apple Watch {:?}: {}%", p.stage, p.percent),
+            )
             .await?;
 
             log::info!("Installation complete!");

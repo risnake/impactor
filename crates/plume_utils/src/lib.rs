@@ -5,6 +5,7 @@ mod options;
 mod package;
 mod signer;
 mod tweak;
+mod watch;
 
 use std::path::Path;
 
@@ -22,6 +23,7 @@ pub use options::{
 pub use package::Package; // Package helper
 pub use signer::Signer; // Signer
 pub use tweak::Tweak; // Tweak helper
+pub use watch::{WatchInstallStage, WatchProgress}; // Apple Watch install progress
 
 use thiserror::Error as ThisError;
 #[derive(Debug, ThisError)]
@@ -55,6 +57,21 @@ pub enum Error {
     Codesign(#[from] plume_core::AppleCodesignError),
     #[error("Other error: {0}")]
     Other(String),
+    // Apple Watch
+    #[error("The Apple Watch stopped responding. Keep it unlocked and near the iPhone.")]
+    WatchTimeout,
+    #[error("Saved Apple Watch pairing was rejected; re-pairing")]
+    WatchPairingStale,
+    #[error(
+        "Apple Watch pairing was not confirmed. Unlock the Watch, accept the trust prompt, then try again."
+    )]
+    WatchPairingUnconfirmed,
+    #[error(
+        "Apple Watch install result is unconfirmed ({0}). Check the Watch before retrying; the app was not resent."
+    )]
+    WatchTransferUnconfirmed(String),
+    #[error("Apple Watch install failed: {0}")]
+    WatchInstallFailed(String),
     #[error("Image error: {0}")]
     Image(#[from] image::ImageError),
 }

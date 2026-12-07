@@ -90,6 +90,13 @@ pub async fn execute(args: DeviceArgs) -> Result<()> {
                 log::info!("{}", progress);
             })
             .await?;
+        device
+            .install_watch_apps(
+                &app_path,
+                Some(&crate::get_data_path().join("watch_pairings")),
+                |p| log::info!("Apple Watch {:?}: {}%", p.stage, p.percent),
+            )
+            .await?;
     }
 
     if args.pairing {

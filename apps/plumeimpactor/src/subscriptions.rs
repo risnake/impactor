@@ -426,6 +426,31 @@ pub(crate) async fn run_installation(
                     .await
                     .map_err(|e| format!("Install error: {}", e))?;
 
+                    let tx_clone = tx.clone();
+                    dev.install_watch_apps(
+                        package_file.bundle_dir(),
+                        Some(&crate::defaults::get_data_path().join("watch_pairings")),
+                        move |p: plume_utils::WatchProgress| {
+                            let label = match p.stage {
+                                plume_utils::WatchInstallStage::Connecting => {
+                                    "Connecting to Apple Watch..."
+                                }
+                                plume_utils::WatchInstallStage::Transferring => {
+                                    "Sending to Apple Watch..."
+                                }
+                                plume_utils::WatchInstallStage::Installing => {
+                                    "Installing on Apple Watch..."
+                                }
+                            };
+                            let _ =
+                                tx_clone.send((label.to_string(), 90 + (p.percent as i32 / 12)));
+                        },
+                    )
+                    .await
+                    .map_err(|e| {
+                        format!("iPhone app installed, but the Watch app was not: {}", e)
+                    })?;
+
                     if options.app.supports_pairing_file() {
                         if let (Some(custom_identifier), Some(pairing_file_bundle_path)) = (
                             options.custom_identifier.as_ref(),

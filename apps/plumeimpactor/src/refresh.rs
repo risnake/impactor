@@ -305,6 +305,29 @@ impl RefreshDaemon {
                 .install_app(&app.path, |_| async {})
                 .await
                 .map_err(|e| format!("Failed to install app: {}", e))?;
+
+            // Watch apps carry their own profile, so they must be reinstalled to renew.
+            // The iPhone refresh already succeeded; report Watch failures separately.
+            if let Err(e) = device
+                .install_watch_apps(
+                    &app.path,
+                    Some(&get_data_path().join("watch_pairings")),
+                    |_| {},
+                )
+                .await
+            {
+                log::warn!("Failed to refresh Watch app for {:?}: {}", app.path, e);
+                notify_rust::Notification::new()
+                    .summary("Impactor")
+                    .body(&format!(
+                        "Refreshed {} on {}, but its Apple Watch app was not refreshed: {}",
+                        app.name.as_deref().unwrap_or("???"),
+                        device.name,
+                        e
+                    ))
+                    .show()
+                    .ok();
+            }
         } else {
             plume_utils::install_app_mac(&app.path)
                 .await
